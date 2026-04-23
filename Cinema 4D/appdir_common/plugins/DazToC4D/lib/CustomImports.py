@@ -16,6 +16,17 @@ from .DtC4DPosing import Poses
 from .DtC4DDialogs import guiASKtoSave
 from .Definitions import EXPORT_DIR
 
+# LSCP hooks. Import lazily-guarded so the legacy import flow never breaks
+# if the LSCP package is missing from a partial install.
+try:
+    from .LSCP import Session as _LSCPSession
+    from .LSCP import IncrementalApply as _LSCPApply
+    from .LSCP import Identity as _LSCPIdentity
+    _LSCP_AVAILABLE = True
+except Exception as _lscp_err:
+    print("DazToC4D: LSCP package not available ({0})".format(_lscp_err))
+    _LSCP_AVAILABLE = False
+
 dazReduceSimilar = True
 
 
@@ -99,6 +110,25 @@ class CustomImports:
             )
             return 0
         print("Import FBX from : {0}".format(os.path.dirname(file_path)))
+
+        # --- LSCP duplicate-prevention short circuit -----------------------
+        # If the active document already has an LSCP-tagged character whose
+        # session matches the one this DTU claims to belong to, skip the full
+        # MERGESCENE import entirely and run a pose+morph incremental update.
+        if _LSCP_AVAILABLE:
+            dtu_dict = dtu.get_dtu_dict() if dtu else {}
+            lscp_meta = dtu_dict.get("LSCP") if isinstance(dtu_dict, dict) else None
+            if lscp_meta and lscp_meta.get("session_id"):
+                doc = c4d.documents.GetActiveDocument()
+                existing_session = _LSCPSession.Session.read_from_document(doc)
+                if (existing_session and
+                        existing_session.session_id == lscp_meta["session_id"]):
+                    print("DazToC4D: LSCP session match - applying incremental "
+                          "update instead of full import")
+                    _LSCPApply.apply_pose_dtu(existing_session, dtu_dict, doc=doc)
+                    return
+        # ------------------------------------------------------------------
+
         c4d.EventAdd()
         self.import_daz_fbx(file_path)
         c4d.EventAdd()
@@ -224,6 +254,19 @@ class CustomImports:
             | c4d.DRAWFLAGS_STATICBREAK
         )
         c4d.EventAdd()
+
+        # --- LSCP identity stamp -----------------------------------------
+        # Tag the imported rig with persistent UUIDs so subsequent DAZ
+        # updates can match by character_id instead of name. Uses the
+        # Variables.skeleton root that was already populated.
+        if _LSCP_AVAILABLE:
+            try:
+                root = var.skeleton
+                if root is not None:
+                    _LSCPSession.ensure_session_for_imported_root(root, dtu)
+            except Exception as _e:
+                print("DazToC4D: LSCP tagging skipped: " + str(_e))
+        # -----------------------------------------------------------------
 
         self.dialog = guiASKtoSave()
         self.dialog.Open(

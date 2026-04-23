@@ -1,0 +1,197 @@
+// lscp_write_pose.dsa
+//
+// LSCP - Live Scene Context Posing
+// DAZ Studio -> Cinema 4D  (incremental pose/morph channel)
+//
+// Writes a pose-only DTU for the currently selected figure into the
+// session folder. The file contains NO geometry, NO materials and
+// NO skeleton rebind info - just the data needed to re-pose an
+// already-imported C4D character.
+//
+// Invocation (from DAZ Studio script pane):
+//     var args = { session_id : "xxxxxxxx-xxxx-...", include_morphs : true };
+//     App.getInterface().executeScript("lscp_write_pose.dsa", args);
+//
+// Or from C4D via command-line:
+//     DAZStudio.exe -noPrompt -scriptArg session_id=<uuid> \
+//                   -scriptArg include_morphs=1                   \
+//                   -script <this file>
+
+(function(){
+
+    function _log(msg) {
+        App.log("LSCP: " + msg);
+        print("LSCP: " + msg);
+    }
+
+    function _homeDocuments() {
+        var sep = (App.platform() == DzApp.Windows) ? "\\" : "/";
+        var home = App.getDocumentsPath();
+        return home;
+    }
+
+    function _lscpRoot() {
+        var docs = _homeDocuments();
+        var p = docs + "/DAZ 3D/Bridges/Daz To Cinema 4D/LSCP/sessions";
+        return p.replace(/\\/g, "/");
+    }
+
+    function _ensureDir(path) {
+        var d = new DzDir(path);
+        if (!d.exists()) d.mkpath(path);
+    }
+
+    function _readSessionArg() {
+        // Scan script args
+        var session_id = "";
+        var include_morphs = false;
+        var args = App.scriptArgs;
+        if (args) {
+            for (var i = 0; i < args.length; i++) {
+                var a = String(args[i]);
+                if (a.indexOf("session_id=") === 0) session_id = a.substring(11);
+                if (a.indexOf("include_morphs=") === 0) include_morphs = (a.substring(15) === "1" || a.substring(15) === "true");
+            }
+        }
+        // Fallback: prompt user
+        if (session_id === "") {
+            session_id = DzPresentDialog.getText("LSCP", "Session ID:", "", oMainWindow);
+        }
+        return { session_id: session_id, include_morphs: include_morphs };
+    }
+
+    function _collectBoneData(rootNode) {
+        var out = {};
+        var queue = [rootNode];
+        while (queue.length > 0) {
+            var n = queue.shift();
+            if (!n) continue;
+            // Local-space rotation & position (matching DzC4DAction writePoseData convention)
+            var localRot = n.getLocalRot();      // returns DzVec3 in degrees? use getOrientation()
+            var origin   = n.getOrigin(true);    // world origin for root
+            var name     = String(n.getName());
+            var label    = String(n.getLabel());
+            var rot = [0, 0, 0];
+            var pos = [0, 0, 0];
+            try {
+                // Use presentation values so user-visible pose is captured
+                var rx = n.findPropertyByLabel("XRotate");
+                var ry = n.findPropertyByLabel("YRotate");
+                var rz = n.findPropertyByLabel("ZRotate");
+                if (rx) rot[0] = rx.getValue();
+                if (ry) rot[1] = ry.getValue();
+                if (rz) rot[2] = rz.getValue();
+                var tx = n.findPropertyByLabel("XTranslate");
+                var ty = n.findPropertyByLabel("YTranslate");
+                var tz = n.findPropertyByLabel("ZTranslate");
+                if (tx) pos[0] = tx.getValue();
+                if (ty) pos[1] = ty.getValue();
+                if (tz) pos[2] = tz.getValue();
+            } catch(e) {}
+            out[name] = {
+                "Label":    label,
+                "Rotation": rot,
+                "Position": pos
+            };
+            for (var i = 0; i < n.getNumNodeChildren(); i++) {
+                queue.push(n.getNodeChild(i));
+            }
+        }
+        return out;
+    }
+
+    function _collectMorphValues(rootNode) {
+        var out = {};
+        if (!rootNode) return out;
+        var obj = rootNode.getObject();
+        if (!obj) return out;
+
+        for (var mi = 0; mi < obj.getNumModifiers(); mi++) {
+            var m = obj.getModifier(mi);
+            if (m.inherits("DzMorph")) {
+                var prop = m.getValueChannel();
+                if (prop && prop.getDoubleValue() != 0.0) {
+                    out[String(m.getName())] = prop.getDoubleValue();
+                }
+            }
+        }
+        return out;
+    }
+
+    function _nextVersion(dir, prefix) {
+        var d = new DzDir(dir);
+        if (!d.exists()) return 1;
+        var entries = d.entryList();
+        var maxV = 0;
+        for (var i = 0; i < entries.length; i++) {
+            var e = String(entries[i]);
+            var m = e.match(/^pose_v(\d+)\.dtu$/);
+            if (m) {
+                var v = parseInt(m[1]);
+                if (v > maxV) maxV = v;
+            }
+        }
+        return maxV + 1;
+    }
+
+    // ---- main ---------------------------------------------------
+    var args = _readSessionArg();
+    if (args.session_id === "") {
+        _log("ERROR: no session_id provided. Aborting.");
+        return;
+    }
+
+    var node = Scene.getPrimarySelection();
+    if (!node) {
+        _log("ERROR: No primary selection. Select the figure to pose first.");
+        return;
+    }
+
+    // Walk up to the character root (Genesis figure)
+    var root = node;
+    while (root.getNodeParent() && !root.inherits("DzFigure")) {
+        root = root.getNodeParent();
+    }
+
+    var sessionDir = _lscpRoot() + "/" + args.session_id;
+    var poseDir    = sessionDir + "/pose";
+    _ensureDir(sessionDir);
+    _ensureDir(poseDir);
+
+    var version = _nextVersion(poseDir, "pose_v");
+
+    var bones  = _collectBoneData(root);
+    var morphs = args.include_morphs ? _collectMorphValues(root) : {};
+
+    var payload = {
+        "LSCP": {
+            "protocol_version": 1,
+            "sync_mode":        args.include_morphs ? "pose_plus_morphs" : "pose_only",
+            "session_id":       args.session_id,
+            "character_root":   String(root.getName()),
+            "version":          version,
+            "timestamp":        new Date().toISOString()
+        },
+        "PoseData":    bones,
+        "MorphValues": morphs
+    };
+
+    var outFile = poseDir + "/pose_v" + version + ".dtu";
+    var fh = new DzFile(outFile);
+    if (!fh.open(DzFile.WriteOnly)) {
+        _log("ERROR: cannot open " + outFile + " for writing");
+        return;
+    }
+    fh.write(JSON.stringify(payload, null, 2));
+    fh.close();
+
+    // Write a small "latest" pointer so C4D can poll a stable filename
+    var latest = new DzFile(poseDir + "/latest.json");
+    if (latest.open(DzFile.WriteOnly)) {
+        latest.write(JSON.stringify({ "latest_version": version, "file": "pose_v" + version + ".dtu" }));
+        latest.close();
+    }
+
+    _log("wrote " + outFile + " (" + Object.keys(bones).length + " bones, " +
+                                 Object.keys(morphs).length + " morphs)");
+})();

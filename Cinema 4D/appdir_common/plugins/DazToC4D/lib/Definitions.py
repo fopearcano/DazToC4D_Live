@@ -27,6 +27,12 @@ else:
 ROOT_DIR = os.path.join(HOME_DIR, "DAZ 3D", "Bridges", "Daz To Cinema 4D")
 EXPORT_DIR = os.path.join(ROOT_DIR, "Exports").replace("\\","/")
 
+# LSCP (Live Scene Context Posing) - session-scoped transport.
+# Cache for per-session context, pose and full-export artifacts.
+LSCP_DIR          = os.path.join(ROOT_DIR, "LSCP").replace("\\", "/")
+LSCP_SESSIONS_DIR = os.path.join(LSCP_DIR, "sessions").replace("\\", "/")
+LSCP_SCRIPTS_DIR  = os.path.join(LSCP_DIR, "scripts").replace("\\", "/")
+
 LIB_DIR = os.path.dirname(__file__)
 PLUGIN_DIR = os.path.dirname(LIB_DIR)
 RES_DIR = os.path.join(PLUGIN_DIR, "res")

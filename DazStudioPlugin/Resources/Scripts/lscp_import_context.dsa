@@ -1,0 +1,140 @@
+// lscp_import_context.dsa
+//
+// LSCP - Live Scene Context Posing
+// Cinema 4D -> DAZ Studio  (scene context channel)
+//
+// Imports the latest context_v<n>.fbx produced by the C4D side as a
+// hidden, non-selectable proxy group under a node called
+// "LSCP_Context". On subsequent invocations the previous proxy group
+// is removed and replaced atomically - no pile-up of stale context.
+//
+// Invocation:
+//     DAZStudio.exe -scriptArg session_id=<uuid> -script lscp_import_context.dsa
+
+(function(){
+
+    function _log(msg){ App.log("LSCP: " + msg); print("LSCP: " + msg); }
+
+    function _lscpRoot() {
+        var docs = App.getDocumentsPath();
+        return (docs + "/DAZ 3D/Bridges/Daz To Cinema 4D/LSCP/sessions").replace(/\\/g, "/");
+    }
+
+    function _arg(key, def) {
+        var a = App.scriptArgs;
+        if (!a) return def;
+        for (var i = 0; i < a.length; i++) {
+            var s = String(a[i]);
+            if (s.indexOf(key + "=") === 0) return s.substring(key.length + 1);
+        }
+        return def;
+    }
+
+    function _readLatestContext(sessionDir) {
+        var ctxDir = sessionDir + "/context";
+        var latest = new DzFile(ctxDir + "/latest.json");
+        if (!latest.exists()) return null;
+        if (!latest.open(DzFile.ReadOnly)) return null;
+        var text = latest.read();
+        latest.close();
+        try {
+            var obj = JSON.parse(text);
+            return { fbx: ctxDir + "/" + obj.fbx, meta: obj };
+        } catch(e) {
+            return null;
+        }
+    }
+
+    function _removePreviousContext() {
+        var existing = Scene.findNodeByLabel("LSCP_Context");
+        if (existing) {
+            var kids = [];
+            for (var i = 0; i < existing.getNumNodeChildren(); i++)
+                kids.push(existing.getNodeChild(i));
+            for (var j = 0; j < kids.length; j++)
+                Scene.removeNode(kids[j]);
+            Scene.removeNode(existing);
+            _log("removed previous LSCP_Context group");
+        }
+    }
+
+    function _tagAsContext(node) {
+        try {
+            node.setSelectable(false);
+            node.setVisible(true);
+            node.setDrawStyle(DzNode.WireBox);
+        } catch(e) {}
+        for (var i = 0; i < node.getNumNodeChildren(); i++)
+            _tagAsContext(node.getNodeChild(i));
+    }
+
+    // ---- main ---------------------------------------------------
+    var session_id = _arg("session_id", "");
+    if (!session_id) {
+        _log("ERROR: no session_id provided");
+        return;
+    }
+
+    var sessionDir = _lscpRoot() + "/" + session_id;
+    var ctx = _readLatestContext(sessionDir);
+    if (!ctx) {
+        _log("ERROR: no context file found in " + sessionDir + "/context");
+        return;
+    }
+
+    _removePreviousContext();
+
+    // Snapshot scene root nodes BEFORE import so we can group the new ones
+    var preRoots = {};
+    for (var i = 0; i < Scene.getNumRootNodes(); i++) {
+        preRoots[Scene.getRootNode(i).getName()] = true;
+    }
+
+    // Use FBX importer with settings optimized for reference geometry
+    var mgr = App.getImportMgr();
+    var importer = mgr.findImporterByClassName("DzFbxImporter");
+    if (!importer) {
+        _log("ERROR: DzFbxImporter unavailable");
+        return;
+    }
+    var opts = new DzFileIOSettings();
+    opts.setBoolValue("Run Silent", true);
+    opts.setBoolValue("ImportAnimations", false);
+    opts.setBoolValue("ImportMorphs", false);
+
+    if (importer.readFile(ctx.fbx, opts) != DzError.NO_ERROR) {
+        _log("ERROR: fbx import failed for " + ctx.fbx);
+        return;
+    }
+
+    // Parent all newly-added roots under a single null
+    var group = new DzNode();
+    group.setName("LSCP_Context");
+    group.setLabel("LSCP_Context");
+    Scene.addNode(group);
+    for (var j = 0; j < Scene.getNumRootNodes(); j++) {
+        var r = Scene.getRootNode(j);
+        if (!preRoots[r.getName()] && r !== group) {
+            group.addNodeChild(r, true);
+        }
+    }
+    _tagAsContext(group);
+
+    // Apply camera transform if provided
+    if (ctx.meta.camera) {
+        var cams = Scene.getCameraList();
+        if (cams.length > 0) {
+            var cam = cams[0];
+            var c = ctx.meta.camera;
+            if (c.translation) {
+                cam.setOrigin(new DzVec3(c.translation[0], c.translation[1], c.translation[2]), false);
+            }
+            if (c.rotation) {
+                cam.setOrientation(new DzQuat().setIdentity(), false);
+                cam.setLocalRot(new DzVec3(c.rotation[0], c.rotation[1], c.rotation[2]));
+            }
+        }
+    }
+
+    _log("imported context " + ctx.fbx + " under LSCP_Context");
+})();

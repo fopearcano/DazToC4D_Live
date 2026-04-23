@@ -115,6 +115,12 @@ with localimport(".") as _importer:
     from lib.DtC4DGuiImportDaz import GuiImportDaz
     from lib.DtC4DGuiTracking import GuiGenesisTracking
     from lib.Definitions import EXPORT_DIR
+    try:
+        from lib.LSCP.Ui import GuiLSCP
+        _LSCP_UI_AVAILABLE = True
+    except Exception as _e:
+        print("DazToC4D: LSCP UI unavailable: " + str(_e))
+        _LSCP_UI_AVAILABLE = False
 
 
 def load_icon(fn):
@@ -213,6 +219,45 @@ class Genesis81MbMPlugin(c4d.plugins.CommandData):
         return True
 
 
+class LSCPPlugin(c4d.plugins.CommandData):
+    """Live Scene Context Posing - iterative DAZ <-> C4D loop."""
+
+    PLUGIN_ID = 1057463
+    PLUGIN_NAME = "LSCP - Live Scene Context Posing"
+    PLUGIN_HELP = "Iterative DAZ <-> Cinema 4D posing loop"
+    PLUGIN_INFO = c4d.PLUGINFLAG_HIDEPLUGINMENU
+    PLUGIN_ICON = load_icon("res/icon.tif")
+
+    dialog = None
+
+    def Register(self):
+        return c4d.plugins.RegisterCommandPlugin(
+            self.PLUGIN_ID,
+            self.PLUGIN_NAME,
+            self.PLUGIN_INFO,
+            self.PLUGIN_ICON,
+            self.PLUGIN_HELP,
+            self,
+        )
+
+    def Execute(self, doc):
+        if not _LSCP_UI_AVAILABLE:
+            c4d.gui.MessageDialog("LSCP is not available in this install.",
+                                  c4d.GEMB_OK)
+            return True
+        try:
+            self.dialog.Close()
+        except Exception:
+            pass
+        self.dialog = GuiLSCP()
+        self.dialog.Open(
+            c4d.DLG_TYPE_ASYNC,
+            self.PLUGIN_ID,
+            xpos=-2, ypos=-2, defaultw=420, defaulth=420,
+        )
+        return True
+
+
 def EnhanceMainMenu():
     mainMenu = gui.GetMenuResource("M_EDITOR")
     pluginsMenu = gui.SearchPluginMenuResource()
@@ -220,6 +265,8 @@ def EnhanceMainMenu():
     menu.InsData(c4d.MENURESOURCE_SUBTITLE, "Daz 3D")
     menu.InsData(c4d.MENURESOURCE_COMMAND, "PLUGIN_CMD_1057457")
     menu.InsData(c4d.MENURESOURCE_COMMAND, "PLUGIN_CMD_1057460")
+    if _LSCP_UI_AVAILABLE:
+        menu.InsData(c4d.MENURESOURCE_COMMAND, "PLUGIN_CMD_1057463")
     if pluginsMenu:
         mainMenu.InsDataAfter(c4d.MENURESOURCE_STRING, menu, pluginsMenu)
     else:
@@ -240,6 +287,13 @@ Cinema 4D R24 == 24035
 def main():
     DazToC4DPlugin().Register()
     Genesis81MbMPlugin().Register()
+    if _LSCP_UI_AVAILABLE:
+        LSCPPlugin().Register()
+        try:
+            from lib.LSCP import Bootstrap as _LSCPBootstrap
+            _LSCPBootstrap.bootstrap()
+        except Exception as _e:
+            print("DazToC4D: LSCP bootstrap failed: " + str(_e))
 
 
 if __name__ == "__main__":
